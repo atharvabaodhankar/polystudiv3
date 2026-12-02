@@ -253,6 +253,10 @@ async function rateLimiter(req, res, next) {
     if (path === '/api/submit-material-request' && current > 5) {
       return res.status(429).json({ error: 'Too many uploads. Please try again in an hour.' });
     }
+
+    if (path === '/api/submit-review' && current > 5) {
+      return res.status(429).json({ error: 'Too many submissions. Please try again in an hour.' });
+    }
     
     next();
   } catch (err) {
@@ -1497,6 +1501,147 @@ app.post('/api/classes/delete', express.json(), async (req, res) => {
     res.json({ success: true });
   } catch (err) {
     console.error('Error deleting class:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Reviews & Spam Protection ---
+
+function countCaseTransitions(str) {
+  let transitions = 0;
+  for (let i = 1; i < str.length; i++) {
+    const prev = str[i - 1];
+    const curr = str[i];
+    const prevUpper = prev >= 'A' && prev <= 'Z';
+    const prevLower = prev >= 'a' && prev <= 'z';
+    const currUpper = curr >= 'A' && curr <= 'Z';
+    const currLower = curr >= 'a' && curr <= 'z';
+    if ((prevUpper && currLower) || (prevLower && currUpper)) {
+      transitions++;
+    }
+  }
+  return transitions;
+}
+
+function isGibberishSingleToken(value) {
+  if (!value || typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || /\s/.test(trimmed)) return false;
+  return trimmed.length >= 10 && countCaseTransitions(trimmed) >= 4;
+}
+
+function isSpamReview({ name, rollno, email, message }) {
+  if (email && typeof email === 'string') {
+    const [localPart = '', domain = ''] = email.trim().toLowerCase().split('@');
+    if ((domain === 'gmail.com' || domain === 'googlemail.com') && (localPart.match(/\./g) || []).length >= 4) {
+      return true;
+    }
+  }
+  if (isGibberishSingleToken(name) || isGibberishSingleToken(rollno) || isGibberishSingleToken(message)) {
+    return true;
+  }
+  return false;
+}
+
+async function verifyAdminOrSuperadmin(userId) {
+  if (!userId) return false;
+  const { data, error } = await supabaseAdmin
+    .from('users')
+    .select('role, is_suspended')
+    .eq('id', userId)
+    .single();
+  return !error && data && !data.is_suspended && (data.role === 'admin' || data.role === 'superadmin');
+}
+
+app.post('/api/submit-review', rateLimiter, express.json(), async (req, res) => {
+  const { name, rollno, email, message, website, elapsedMs } = req.body || {};
+
+  // Honeypot trap: silently succeed so bots don't retry
+  if (website && String(website).trim() !== '') {
+    return res.json({ success: true });
+  }
+
+  // Reject inhumanly fast submissions (< 1.5s)
+  if (typeof elapsedMs === 'number' && elapsedMs < 1500) {
+    return res.status(400).json({ error: 'Please wait a moment before submitting.' });
+  }
+
+  const cleanName = String(name || '').trim();
+  const cleanRollno = String(rollno || '').trim();
+  const cleanEmail = String(email || '').trim();
+  const cleanMessage = String(message || '').trim();
+
+  if (!cleanName || !cleanRollno || !cleanEmail || !cleanMessage) {
+    return res.status(400).json({ error: 'All fields are required.' });
+  }
+
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if (!emailRegex.test(cleanEmail)) {
+    return res.status(400).json({ error: 'Please enter a valid email address.' });
+  }
+
+  if (cleanName.length < 2 || cleanMessage.length < 4) {
+    return res.status(400).json({ error: 'Please enter your full name and a descriptive message.' });
+  }
+
+  if (isSpamReview({ name: cleanName, rollno: cleanRollno, email: cleanEmail, message: cleanMessage })) {
+    return res.status(400).json({ error: 'Submission rejected by spam filter. Please enter valid details.' });
+  }
+
+  try {
+    const { error } = await supabaseAdmin
+      .from('reviews')
+      .insert({ name: cleanName, rollno: cleanRollno, email: cleanEmail, message: cleanMessage });
+    if (error) throw error;
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Error submitting review:', err.message);
+    res.status(500).json({ error: 'Failed to submit feedback.' });
+  }
+});
+
+app.post('/api/reviews/delete', express.json(), async (req, res) => {
+  const { userId, id } = req.body || {};
+  if (!await verifyAdminOrSuperadmin(userId)) {
+    return res.status(403).json({ error: 'Unauthorized. Admins only.' });
+  }
+  if (!id) return res.status(400).json({ error: 'Review id is required.' });
+  try {
+    const { error } = await supabaseAdmin.from('reviews').delete().eq('id', id);
+    if (error) throw error;
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Error deleting review:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/reviews/purge-spam', express.json(), async (req, res) => {
+  const { userId } = req.body || {};
+  if (!await verifyAdminOrSuperadmin(userId)) {
+    return res.status(403).json({ error: 'Unauthorized. Admins only.' });
+  }
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('reviews')
+      .select('id, name, rollno, email, message');
+    if (error) throw error;
+
+    const spamIds = (data || []).filter(isSpamReview).map((r) => r.id);
+    if (spamIds.length === 0) {
+      return res.json({ success: true, deletedCount: 0 });
+    }
+
+    // Delete in chunks of 100 to stay within query limits
+    for (let i = 0; i < spamIds.length; i += 100) {
+      const chunk = spamIds.slice(i, i + 100);
+      const { error: delError } = await supabaseAdmin.from('reviews').delete().in('id', chunk);
+      if (delError) throw delError;
+    }
+
+    res.json({ success: true, deletedCount: spamIds.length });
+  } catch (err) {
+    console.error('Error purging spam reviews:', err.message);
     res.status(500).json({ error: err.message });
   }
 });

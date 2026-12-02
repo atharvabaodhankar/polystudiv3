@@ -263,22 +263,38 @@ const Home = ({ navLogoRef }) => {
     fetchContributors();
   }, []);
 
+  const contactLoadedAt = useRef(Date.now());
+
   const handleContactSubmit = async (e) => {
     e.preventDefault();
     setContactLoading(true);
     setContactSuccess('');
     setContactError('');
     const form = e.target;
-    const name = form.name.value;
-    const rollno = form.rollno.value;
-    const email = form.email.value;
-    const message = form.message.value;
-    const { error } = await supabase.from('reviews').insert({ name, rollno, email, message });
-    if (error) {
-      setContactError('Failed to send message. Please try again.');
-    } else {
-      setContactSuccess('Message sent successfully!');
-      form.reset();
+    const name = form.name.value.trim();
+    const rollno = form.rollno.value.trim();
+    const email = form.email.value.trim();
+    const message = form.message.value.trim();
+    const website = form.website?.value || '';
+    const elapsedMs = Date.now() - contactLoadedAt.current;
+
+    try {
+      const API_URL = import.meta.env.VITE_API_URL;
+      const res = await fetch(`${API_URL}/api/submit-review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, rollno, email, message, website, elapsedMs }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setContactError(data.error || 'Failed to send message. Please try again.');
+      } else {
+        setContactSuccess('Message sent successfully!');
+        form.reset();
+        contactLoadedAt.current = Date.now();
+      }
+    } catch {
+      setContactError('Network error. Please try again later.');
     }
     setContactLoading(false);
   };
@@ -632,6 +648,11 @@ const Home = ({ navLogoRef }) => {
           </p>
           <div className="flex justify-center">
             <form className="relative bg-[#fcfaff] border border-[#e0cafd] rounded-xl shadow-sm p-8 flex flex-col gap-6 w-full max-w-md" onSubmit={handleContactSubmit}>
+              {/* Honeypot field for bot protection */}
+              <div className="hidden" aria-hidden="true">
+                <label htmlFor="contact-website">Website</label>
+                <input type="text" name="website" id="contact-website" tabIndex={-1} autoComplete="off" />
+              </div>
               <div className="relative">
                 <input required className="peer w-full border border-[#e0cafd] rounded-lg px-4 pt-6 pb-2 font-poppins bg-transparent text-[#342F76] focus:outline-none focus:border-[#9102C0] focus:ring-1 focus:ring-[#9102C0]/20 transition" placeholder=" " type="text" name="name" id="contact-name" />
                 <label htmlFor="contact-name" className="absolute left-4 top-2 text-[#9102C0] text-sm font-semibold pointer-events-none transition-all peer-placeholder-shown:top-5 peer-placeholder-shown:text-base peer-placeholder-shown:text-[#342F76]/60 peer-focus:top-2 peer-focus:text-[#9102C0] peer-focus:text-sm">Name</label>

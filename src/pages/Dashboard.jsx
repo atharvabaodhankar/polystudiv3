@@ -313,7 +313,53 @@ const Dashboard = () => {
   // Search States
   const [searchQuery, setSearchQuery] = useState('');
   const [reviewSearchQuery, setReviewSearchQuery] = useState('');
+  const [reviewActionLoading, setReviewActionLoading] = useState(false);
   const [candidateSearchQuery, setCandidateSearchQuery] = useState('');
+
+  const handleDeleteReview = async (id) => {
+    if (!window.confirm('Delete this feedback submission?')) return;
+    setReviewActionLoading(true);
+    try {
+      const API_URL = import.meta.env.VITE_API_URL;
+      const res = await fetch(`${API_URL}/api/reviews/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, id })
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'Failed to delete feedback.');
+      }
+      setReviews((prev) => prev.filter((r) => r.id !== id));
+    } catch (err) {
+      alert('Error: ' + err.message);
+    } finally {
+      setReviewActionLoading(false);
+    }
+  };
+
+  const handlePurgeSpamReviews = async () => {
+    if (!window.confirm('Remove all detected bot/spam feedback entries? Legitimate submissions will be kept.')) return;
+    setReviewActionLoading(true);
+    try {
+      const API_URL = import.meta.env.VITE_API_URL;
+      const res = await fetch(`${API_URL}/api/reviews/purge-spam`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to purge spam.');
+      alert(`Removed ${data.deletedCount ?? 0} spam submission(s).`);
+      const { data: revData } = await supabase.from('reviews').select('*').order('submitted_at', { ascending: false });
+      setReviews(revData || []);
+      setReviewCurrentPage(1);
+    } catch (err) {
+      alert('Error: ' + err.message);
+    } finally {
+      setReviewActionLoading(false);
+    }
+  };
 
   // Pagination States
   const [currentPage, setCurrentPage] = useState(1);
@@ -1527,17 +1573,26 @@ const Dashboard = () => {
             <p className="text-gray-500 text-sm font-poppins">Read student-submitted feedback and bug reports.</p>
           </div>
 
-          <div className="relative max-w-xs w-full">
-            <input
-              type="text"
-              placeholder="Search feedback..."
-              value={reviewSearchQuery}
-              onChange={(e) => setReviewSearchQuery(e.target.value)}
-              className="w-full pl-10 pr-4 py-2 border border-gray-200 rounded-full font-poppins text-sm text-[#342F76] focus:outline-none focus:border-[#9102C0] focus:ring-1 focus:ring-[#9102C0]/20 transition bg-white"
-            />
-            <svg className="absolute left-3.5 top-2.5 w-4.5 h-4.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-            </svg>
+          <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
+            <button
+              onClick={handlePurgeSpamReviews}
+              disabled={reviewActionLoading || reviews.length === 0}
+              className="px-4 py-2 rounded-full text-xs font-semibold bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100 transition disabled:opacity-40 cursor-pointer"
+            >
+              {reviewActionLoading ? 'Cleaning...' : 'Purge Bot Spam'}
+            </button>
+            <div className="relative max-w-xs w-full sm:w-64">
+              <input
+                type="text"
+                placeholder="Search feedback..."
+                value={reviewSearchQuery}
+                onChange={(e) => setReviewSearchQuery(e.target.value)}
+                className="w-full pl-10 pr-4 py-2 border border-gray-200 rounded-full font-poppins text-sm text-[#342F76] focus:outline-none focus:border-[#9102C0] focus:ring-1 focus:ring-[#9102C0]/20 transition bg-white"
+              />
+              <svg className="absolute left-3.5 top-2.5 w-4.5 h-4.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              </svg>
+            </div>
           </div>
         </div>
 
@@ -1555,6 +1610,7 @@ const Dashboard = () => {
                     <th className="py-3.5 px-4">Roll No</th>
                     <th className="py-3.5 px-4">Message</th>
                     <th className="py-3.5 px-4">Date</th>
+                    <th className="py-3.5 px-4 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
@@ -1575,6 +1631,15 @@ const Dashboard = () => {
                           hour: '2-digit',
                           minute: '2-digit'
                         }) : '-'}
+                      </td>
+                      <td className="py-3.5 px-4 text-right">
+                        <button
+                          onClick={() => handleDeleteReview(r.id)}
+                          disabled={reviewActionLoading}
+                          className="text-xs font-bold text-rose-600 hover:underline cursor-pointer disabled:opacity-40"
+                        >
+                          Delete
+                        </button>
                       </td>
                     </tr>
                   ))}
